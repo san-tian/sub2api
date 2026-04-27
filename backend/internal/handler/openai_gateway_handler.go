@@ -352,12 +352,14 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					return
 				}
 				switchCount++
-				reqLog.Warn("openai.upstream_failover_switching",
+				failoverFields := []zap.Field{
 					zap.Int64("account_id", account.ID),
 					zap.Int("upstream_status", failoverErr.StatusCode),
 					zap.Int("switch_count", switchCount),
 					zap.Int("max_switches", maxAccountSwitches),
-				)
+				}
+				failoverFields = appendOpenAIRoutingLogFields(failoverFields, failoverErr.ResponseHeaders)
+				reqLog.Warn("openai.upstream_failover_switching", failoverFields...)
 				continue
 			}
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account.ID, false, nil)
@@ -414,10 +416,14 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				).Error("openai.record_usage_failed", zap.Error(err))
 			}
 		})
-		reqLog.Debug("openai.request_completed",
+		completedFields := []zap.Field{
 			zap.Int64("account_id", account.ID),
 			zap.Int("switch_count", switchCount),
-		)
+		}
+		if result != nil {
+			completedFields = appendOpenAIRoutingLogFields(completedFields, result.ResponseHeaders)
+		}
+		reqLog.Info("openai.request_completed", completedFields...)
 		return
 	}
 }
@@ -734,12 +740,14 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					return
 				}
 				switchCount++
-				reqLog.Warn("openai_messages.upstream_failover_switching",
+				failoverFields := []zap.Field{
 					zap.Int64("account_id", account.ID),
 					zap.Int("upstream_status", failoverErr.StatusCode),
 					zap.Int("switch_count", switchCount),
 					zap.Int("max_switches", maxAccountSwitches),
-				)
+				}
+				failoverFields = appendOpenAIRoutingLogFields(failoverFields, failoverErr.ResponseHeaders)
+				reqLog.Warn("openai_messages.upstream_failover_switching", failoverFields...)
 				continue
 			}
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account.ID, false, nil)
@@ -786,10 +794,14 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 				).Error("openai_messages.record_usage_failed", zap.Error(err))
 			}
 		})
-		reqLog.Debug("openai_messages.request_completed",
+		completedFields := []zap.Field{
 			zap.Int64("account_id", account.ID),
 			zap.Int("switch_count", switchCount),
-		)
+		}
+		if result != nil {
+			completedFields = appendOpenAIRoutingLogFields(completedFields, result.ResponseHeaders)
+		}
+		reqLog.Info("openai_messages.request_completed", completedFields...)
 		return
 	}
 }

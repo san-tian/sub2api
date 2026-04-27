@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"math/rand"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
@@ -55,9 +57,13 @@ const (
 	openAIWSRetryJitterRatioDefault    = 0.2
 	openAICompactSessionSeedKey        = "openai_compact_session_seed"
 	codexCLIVersion                    = "0.104.0"
+	openAITraceIDHeader                = "X-Trace-Id"
+	openAITraceIDMaxLength             = 64
 	// Codex 限额快照仅用于后台展示/诊断，不需要每个成功请求都立即落库。
 	openAICodexSnapshotPersistMinInterval = 30 * time.Second
 )
+
+var openAITraceIDPattern = regexp.MustCompile(`^\w[\w.-]*$`)
 
 // OpenAI allowed headers whitelist (for non-passthrough).
 var openaiAllowedHeaders = map[string]bool{
@@ -84,6 +90,30 @@ var openaiPassthroughAllowedHeaders = map[string]bool{
 	"session_id":            true,
 	"x-codex-turn-state":    true,
 	"x-codex-turn-metadata": true,
+}
+
+func normalizeOpenAITraceID(candidate string) string {
+	traceID := strings.TrimSpace(candidate)
+	if traceID == "" || len(traceID) > openAITraceIDMaxLength || !openAITraceIDPattern.MatchString(traceID) {
+		return ""
+	}
+	return traceID
+}
+
+func resolveOpenAITraceID(c *gin.Context) string {
+	if c == nil || c.Request == nil {
+		return uuid.NewString()
+	}
+	if traceID := normalizeOpenAITraceID(c.GetHeader(openAITraceIDHeader)); traceID != "" {
+		return traceID
+	}
+	if requestID, _ := c.Request.Context().Value(ctxkey.RequestID).(string); normalizeOpenAITraceID(requestID) != "" {
+		return requestID
+	}
+	if clientRequestID, _ := c.Request.Context().Value(ctxkey.ClientRequestID).(string); normalizeOpenAITraceID(clientRequestID) != "" {
+		return clientRequestID
+	}
+	return uuid.NewString()
 }
 
 // codex_cli_only 拒绝时记录的请求头白名单（仅用于诊断日志，不参与上游透传）
@@ -2111,6 +2141,11 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		disablePatch()
 	}
 
+	if !isOpenAIResponsesCompactPath(c) && applyOpenAIResponsesContextManagement(reqBody) {
+		bodyModified = true
+		disablePatch()
+	}
+
 	// Re-serialize body only if modified
 	if bodyModified {
 		serializedByPatch := false
@@ -2741,6 +2776,7 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 	req.Header.Del("x-api-key")
 	req.Header.Del("x-goog-api-key")
 	req.Header.Set("authorization", "Bearer "+token)
+	req.Header.Set(openAITraceIDHeader, resolveOpenAITraceID(c))
 
 	// OAuth 透传到 ChatGPT internal API 时补齐必要头。
 	if account.Type == AccountTypeOAuth {
@@ -3228,6 +3264,7 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 
 	// Set authentication header
 	req.Header.Set("authorization", "Bearer "+token)
+	req.Header.Set(openAITraceIDHeader, resolveOpenAITraceID(c))
 
 	// Set headers specific to OAuth accounts (ChatGPT internal API)
 	if account.Type == AccountTypeOAuth {

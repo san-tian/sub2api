@@ -112,6 +112,65 @@ func TestRequestLogger_KeepIncomingRequestID(t *testing.T) {
 	}
 }
 
+func TestRequestLogger_PreservesValidTraceID(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	sink := initMiddlewareTestLogger(t)
+
+	r := gin.New()
+	r.Use(RequestLogger())
+	r.GET("/t", func(c *gin.Context) {
+		logger.FromContext(c.Request.Context()).Info("trace-check")
+		c.Status(http.StatusOK)
+	})
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/t", nil)
+	req.Header.Set(traceIDHeader, "trace-123_ABC")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d", w.Code)
+	}
+	if got := w.Header().Get(traceIDHeader); got != "trace-123_ABC" {
+		t.Fatalf("trace header=%q, want trace-123_ABC", got)
+	}
+
+	events := sink.list()
+	found := false
+	for _, event := range events {
+		if event == nil || event.Message != "trace-check" {
+			continue
+		}
+		found = true
+		if got, _ := event.Fields["trace_id"].(string); got != "trace-123_ABC" {
+			t.Fatalf("trace_id field=%q, want trace-123_ABC", got)
+		}
+	}
+	if !found {
+		t.Fatal("trace-check log event not found")
+	}
+}
+
+func TestRequestLogger_ReplacesInvalidTraceIDWithRequestID(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(RequestLogger())
+	r.GET("/t", func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/t", nil)
+	req.Header.Set(requestIDHeader, "rid-fixed")
+	req.Header.Set(traceIDHeader, "bad trace value")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d", w.Code)
+	}
+	if got := w.Header().Get(traceIDHeader); got != "rid-fixed" {
+		t.Fatalf("trace header=%q, want rid-fixed", got)
+	}
+}
+
 func TestLogger_AccessLogIncludesCoreFields(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	sink := initMiddlewareTestLogger(t)
